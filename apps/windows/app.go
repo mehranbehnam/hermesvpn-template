@@ -56,6 +56,27 @@ func (a *App) startup(ctx context.Context) {
 	if !a.prefs.GetBool("route_bypass_default_v1", false) {
 		a.prefs.SetMany(map[string]any{"route_mode": "bypass_iran", "route_bypass_default_v1": true})
 	}
+	// beta builds of 30 Nov 2026 measured routes and could move the selection off Main by
+	// themselves; put the account back on its first route (Main) once and forget those results.
+	if !a.prefs.GetBool("route_probe_undo_v1", false) {
+		clear := map[string]any{"route_probe_undo_v1": true}
+		sel := a.store.Selected()
+		for k, v := range a.prefs.Snapshot() {
+			if !strings.HasPrefix(k, "route_best:") {
+				continue
+			}
+			clear[k] = ""
+			if sel != nil && v == sel.URI {
+				for _, x := range a.store.All() {
+					if accountKey(x) == accountKey(*sel) && x.Group == sel.Group && x.RawOutbound == "" && strings.HasPrefix(x.URI, "vless://") {
+						a.store.Select(x.ID)
+						break
+					}
+				}
+			}
+		}
+		a.prefs.SetMany(clear)
+	}
 	registerProtocol()
 	cleanupOldExe()
 	go a.statsLoop()
@@ -412,6 +433,13 @@ func (a *App) startWithEntry(e Entry) ConnectResult {
 	a.prefs.Set("last_tun_summary", summary)
 	a.store.Select(e.ID)
 	return ConnectResult{OK: true}
+}
+
+func accountKey(e Entry) string {
+	if e.Account != "" {
+		return e.Account
+	}
+	return "hermes"
 }
 
 // accountAlternates: the other routes of the same purchased account (same Account, or the

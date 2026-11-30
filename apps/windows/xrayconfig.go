@@ -32,6 +32,13 @@ var (
 )
 
 func freePort(preferred int) int {
+	if preferred == 0 {
+		if l, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+			defer l.Close()
+			return l.Addr().(*net.TCPAddr).Port
+		}
+		return 0
+	}
 	if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", preferred)); err == nil {
 		l.Close()
 		return preferred
@@ -138,6 +145,7 @@ func buildStreamSettings(security string, q map[string]string) obj {
 			tls["allowInsecure"] = true
 		}
 		ss["tlsSettings"] = tls
+		ss["finalmask"] = tlsHelloFragment()
 	case "reality":
 		ss["security"] = "reality"
 		ss["realitySettings"] = obj{
@@ -172,6 +180,18 @@ func buildStreamSettings(security string, q map[string]string) obj {
 		}
 	}
 	return ss
+}
+
+// tlsHelloFragment splits the TLS ClientHello into several small TLS records sent as separate
+// TCP segments. Filtering boxes that read the SNI from the first packet to throttle or cut the
+// connection (images/ChatGPT stall while text loads) can no longer classify it. Valid TLS, so
+// Cloudflare and every normal server accept it; costs only a few ms per new connection.
+func tlsHelloFragment() obj {
+	return obj{"tcp": arr{obj{"type": "fragment", "settings": obj{
+		"packets": "tlshello",
+		"lengths": arr{"10-20", "100-200"},
+		"delays":  arr{"3-6", "1-2"},
+	}}}}
 }
 
 func splitHostPort(u *url.URL) (string, int, error) {
@@ -637,8 +657,12 @@ func applyBalancer(cfg obj, primary obj, o BuildOptions) {
 	rr["rules"] = rules
 	rr["balancers"] = arr{obj{"tag": "proxy", "selector": strArr(sel...),
 		"strategy": obj{"type": "leastPing"}, "fallbackTag": fallback}}
-	cfg["observatory"] = obj{"subjectSelector": strArr(sel...),
-		"probeURL": "https://www.gstatic.com/generate_204", "probeInterval": "20s", "enableConcurrency": true}
+	// burst observatory: the selected route counts as alive while ANY of its last 3 checks
+	// answered, so one slow check during a heavy page load never flips traffic to the fallback;
+	// a route that is really down (3 misses in a row, ~30-45 s) is left.
+	cfg["burstObservatory"] = obj{"subjectSelector": strArr(sel...), "pingConfig": obj{
+		"destination": "https://www.gstatic.com/generate_204", "interval": "15s",
+		"sampling": 3, "timeout": "8s"}}
 }
 
 func foreignDNS(tunnel bool, ip string) string {
