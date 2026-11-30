@@ -82,9 +82,10 @@ object VlessConfig {
         return applyBalancer(JSONObject(wrapOutbound(outbound, socksPort)), alts)
     }
 
-    /** «fast» = مستقیم به سرور خودمان (Reality، XHTTP…)، «cdn» = WebSocket از راه Cloudflare (Main…). */
+    /** «fast» = Reality، مستقیم به سرور خودمان؛ «cdn» = هر چیزی که از Cloudflare رد می‌شود
+     * (WebSocket مسیرهای Main و XHTTP) و اپراتورهای ایران زیر بار اول آن را خفه می‌کنند. */
     private fun routeKind(ob: JSONObject) =
-        if (ob.optJSONObject("streamSettings")?.optString("network") == "ws") "cdn" else "fast"
+        if (ob.optJSONObject("streamSettings")?.optString("security") == "reality") "fast" else "cdn"
 
     /** خروجی تکیِ «proxy» را به یک گروه خودترمیم تبدیل می‌کند (observatory + balancer). */
     private fun applyBalancer(cfg: JSONObject, alts: List<JSONObject>): String {
@@ -103,7 +104,9 @@ object VlessConfig {
         for (k in 1 until outs.length()) newOuts.put(outs.get(k)) // direct, dns-out, block
         cfg.put("outbounds", newOuts)
         var sel: List<String> = fast
-        var fallback = cdn.firstOrNull() ?: fast.firstOrNull() ?: "px-0"
+        // پشتیبان (فقط وقتی همه‌ی Realityها قطع‌اند): اول XHTTP اگر اکانت دارد، بعد اولین مسیر Cloudflare
+        val xhttp = all.indexOfFirst { it.optJSONObject("streamSettings")?.optString("network") == "xhttp" }
+        var fallback = if (xhttp >= 0) "px-$xhttp" else cdn.firstOrNull() ?: fast.firstOrNull() ?: "px-0"
         if (fast.isEmpty()) { sel = cdn; fallback = cdn.first() }
         val routing = cfg.getJSONObject("routing")
         val rules = routing.optJSONArray("rules") ?: JSONArray()

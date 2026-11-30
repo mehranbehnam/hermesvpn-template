@@ -46,7 +46,7 @@ func balCase(t *testing.T, name string, links []string, breakFast bool) {
 	time.Sleep(25 * time.Second) // let the observatory probe once
 	pu, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", httpPort))
 	cl := &http.Client{Timeout: 40 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
-	for _, u := range []string{"https://i.pinimg.com/originals/d5/3b/01/d53b014d86a6b6761bf649a0ed813c2b.png", "https://speed.cloudflare.com/__down?bytes=20000000"} {
+	for _, u := range []string{"https://i.pinimg.com/originals/d5/3b/01/d53b014d86a6b6761bf649a0ed813c2b.png", "https://speed.cloudflare.com/__down?bytes=20000000", "https://chatgpt.com/", "https://ws.chatgpt.com/"} {
 		st := time.Now()
 		resp, err := cl.Get(u)
 		if err != nil {

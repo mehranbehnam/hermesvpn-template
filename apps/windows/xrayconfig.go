@@ -449,10 +449,13 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 		if o.BypassLAN {
 			routes = strArr(publicIPv4Routes...)
 		}
-		if o.IPv6 {
-			gw = append(gw, "fd00:1:fd00:1:fd00:1:fd00:1/126")
-			routes = append(routes, "::/0")
-		}
+		// IPv6 is ALWAYS captured by the TUN, even when IPv6 tunnelling is off. Otherwise a browser
+		// with its own secure DNS gets AAAA answers (i.pinimg.com, chatgpt.com…) and goes around the
+		// VPN over the ISP's IPv6, where those sites are filtered — images break, ChatGPT stalls.
+		// Inside the TUN, sniffing turns the connection back into its domain, which the server
+		// reaches over IPv4; only IPv6 traffic without a readable name is refused.
+		gw = append(gw, "fd00:1:fd00:1:fd00:1:fd00:1/126")
+		routes = append(routes, "::/0")
 		dns := o.DNSServer
 		if dns == "" {
 			dns = "1.1.1.1"
@@ -566,15 +569,15 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 	return string(b), ips, err
 }
 
-// routeKind: "fast" for routes that go straight to our server (Reality, XHTTP…), "cdn" for
-// WebSocket-over-Cloudflare routes (Main…), which degrade first when Iranian operators throttle.
+// routeKind: "fast" = Reality, straight to our server; "cdn" = anything fronted by Cloudflare
+// (WebSocket Main…, XHTTP), which Iranian operators throttle first under load.
 func routeKind(out obj) string {
 	if ss, ok := out["streamSettings"].(obj); ok {
-		if n, _ := ss["network"].(string); n == "ws" {
-			return "cdn"
+		if sec, _ := ss["security"].(string); sec == "reality" {
+			return "fast"
 		}
 	}
-	return "fast"
+	return "cdn"
 }
 
 // applyBalancer turns the single "proxy" outbound into a self-healing group:
@@ -599,8 +602,15 @@ func applyBalancer(cfg obj, primary obj, o BuildOptions) {
 		}
 		outs = append(outs, ob)
 	}
+	// fallback (used only when every Reality route is down): XHTTP first if the account has it
+	// (built for operators that choke WebSocket), else the first Cloudflare route.
 	sel, fallback := fast, ""
-	if len(cdn) > 0 {
+	for i, ob := range all {
+		if ss, ok := ob["streamSettings"].(obj); ok && ss["network"] == "xhttp" && fallback == "" {
+			fallback = fmt.Sprintf("px-%d", i)
+		}
+	}
+	if fallback == "" && len(cdn) > 0 {
 		fallback = cdn[0]
 	}
 	if len(sel) == 0 { // only Cloudflare routes: balance among them
