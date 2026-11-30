@@ -432,6 +432,9 @@ func (a *App) startWithEntry(e Entry) ConnectResult {
 		}
 	}
 	a.prefs.Set("last_tun_summary", summary)
+	if mode == "tun" {
+		go flushDNS()
+	}
 	a.store.Select(e.ID)
 	return ConnectResult{OK: true}
 }

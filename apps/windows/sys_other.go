@@ -41,3 +41,5 @@ func isAdmin() bool                              { return os.Geteuid() == 0 }
 func relaunchAsAdmin() error                     { return nil }
 
 func tunCounters() (down, up int64, ok bool) { return 0, 0, false }
+
+func flushDNS() {}

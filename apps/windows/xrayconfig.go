@@ -500,9 +500,18 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 			"name": "HermesVPN", "desc": "HermesVPN", "mtu": 1500,
 			"gateway": gw, "dns": strArr(dns), "autoSystemRoutingTable": routes,
 		}
-		if o.WfpLeak && !o.IPv6 {
-			// keep IPv6 from leaking around the tunnel when it isn't routed into it
-			ts["autoSystemWfpBlockLeak"] = strArr("misconfigtun")
+		if o.WfpLeak {
+			// DNS must only go through the tunnel. Windows otherwise also asks the Wi-Fi/ISP DNS
+			// and takes the filtered answer (i.pinimg.com → 10.10.34.35, the filter's sinkhole).
+			// The tunnel still reaches the site by its name, but Chrome/Edge then see a public page
+			// loading images from a private 10.x address and block them (Private Network Access):
+			// Pinterest images break, ChatGPT stalls. "dns" keeps port 53/853 and the Windows DNS
+			// Client inside the TUN; Xray's own DNS (Iranian DNS for .ir) is exempt.
+			leaks := strArr("dns")
+			if !o.IPv6 {
+				leaks = append(leaks, "misconfigtun")
+			}
+			ts["autoSystemWfpBlockLeak"] = leaks
 		}
 		inbounds = append(inbounds, obj{"tag": "tun-in", "protocol": "tun", "port": 0, "settings": ts, "sniffing": sniff})
 	}

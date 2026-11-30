@@ -244,3 +244,7 @@ func tunCounters() (down, up int64, ok bool) {
 	}
 	return int64(row.InOctets), int64(row.OutOctets), true
 }
+
+// flushDNS drops answers Windows cached before the tunnel came up (e.g. the filter's
+// 10.10.34.x sinkhole addresses), so browsers resolve again through the tunnel.
+func flushDNS() { _ = runHidden("ipconfig", "/flushdns") }
