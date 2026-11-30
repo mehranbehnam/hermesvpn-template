@@ -437,7 +437,7 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 	ips := pinAddress(outbound)
 	applyMux(outbound, o.Mux)
 
-	sniff := obj{"enabled": true, "destOverride": strArr("http", "tls")}
+	sniff := obj{"enabled": true, "destOverride": strArr("http", "tls", "quic")}
 	inbounds := arr{}
 	if o.Mode == "tun" {
 		gw := strArr("10.10.14.1/30")
@@ -481,8 +481,6 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 		if len(o.TunnelDirect) > 0 {
 			rules = append(rules, rule("ip", strArr(o.TunnelDirect...), "outboundTag", "direct"))
 		}
-		// no UDP through the route: refuse QUIC at once so apps fall back to TCP
-		rules = append(rules, rule("network", "udp", "port", "443", "outboundTag", "block"))
 	}
 	if !o.IPv6 {
 		rules = append(rules, rule("ip", strArr("::/0"), "outboundTag", "block"))
@@ -497,6 +495,9 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 		}
 	}
 	rules = append(rules,
+		// Iranian DNS sends filtered names to 10.10.34.x; over QUIC the name cannot be sniffed back,
+		// so the tunnel would dial a dead address — refuse it so the browser retries over TCP.
+		rule("ip", strArr("10.10.34.0/24"), "network", "udp", "port", "443", "outboundTag", "block"),
 		rule("ip", strArr("10.10.34.0/24"), "outboundTag", "proxy"),
 		rule("ip", strArr("geoip:private"), "outboundTag", "direct"),
 		rule("ip", strArr(irDNSPrimary, irDNSSecondary), "outboundTag", "direct"),
@@ -521,6 +522,12 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 			rule("ip", strArr("geoip:ir"), "outboundTag", "direct"),
 		)
 	}
+
+	// QUIC (HTTP/3 on UDP 443) only for what would go THROUGH the tunnel: it stalls there (UDP over
+	// WS/Reality; Iranian DNS answers like 10.10.34.x cannot be sniffed back to a name over QUIC), so
+	// Pinterest/Instagram images hung. Placed after every direct rule, so Iranian sites, the LAN and
+	// split-tunnel apps keep their QUIC; browsers fall back to TCP at once for the rest.
+	rules = append(rules, rule("network", "udp", "port", "443", "outboundTag", "block"))
 
 	irDomains := strArr("geosite:category-ir", "domain:ir")
 	cfg := obj{

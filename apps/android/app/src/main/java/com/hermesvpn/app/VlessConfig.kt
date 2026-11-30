@@ -222,7 +222,7 @@ object VlessConfig {
             })
             put("sniffing", JSONObject().apply {
                 put("enabled", true)
-                put("destOverride", JSONArray().put("http").put("tls"))
+                put("destOverride", JSONArray().put("http").put("tls").put("quic"))
             })
         }
 
@@ -235,7 +235,7 @@ object VlessConfig {
             put("settings", JSONObject().apply { put("udp", true) })
             put("sniffing", JSONObject().apply {
                 put("enabled", true)
-                put("destOverride", JSONArray().put("http").put("tls"))
+                put("destOverride", JSONArray().put("http").put("tls").put("quic"))
             })
         }
 
@@ -360,14 +360,31 @@ object VlessConfig {
             }
         }
 
-        // مسیر اضطراری UDP ندارد: QUIC (UDP 443) را همان اول رد کن تا اپ‌ها
-        // فوراً به TCP برگردند به‌جای چند ثانیه انتظار.
-        if (tunnelMode) {
+        // QUIC (HTTP/3 روی UDP 443) فقط برای چیزی که قرار است از *تونل* برود رد می‌شود؛
+        // آن‌جا گیر می‌کرد (UDP روی WS/Reality، و جواب جعلی 10.10.34.x از DNS ایران که
+        // روی QUIC به دامنه برنمی‌گردد) و عکس‌های پینترست/اینستاگرام بار نمی‌شد.
+        // ★ عمداً *بعد* از همه‌ی قانون‌های «مستقیم» (ایران، شبکه‌ی محلی، DNS ایرانی)
+        // گذاشته می‌شود تا سایت‌ها و اپ‌های ایرانی QUIC خودشان را داشته باشند؛ مرورگر
+        // برای بقیه فوراً به TCP برمی‌گردد. مسیر اضطراری هم اصلاً UDP ندارد.
+        run {
+            val quic = { extra: JSONObject.() -> Unit -> JSONObject().apply {
+                put("type", "field"); extra(); put("network", "udp"); put("port", "443"); put("outboundTag", "block")
+            } }
             val old = routing.optJSONArray("rules") ?: JSONArray()
-            val merged = JSONArray().put(JSONObject().apply {
-                put("type", "field"); put("network", "udp"); put("port", "443"); put("outboundTag", "block")
-            })
-            for (i in 0 until old.length()) merged.put(old.get(i))
+            val merged = JSONArray()
+            var placed = false
+            for (k in 0 until old.length()) {
+                val r = old.optJSONObject(k)
+                // جواب جعلی DNS ایران: QUIC همان‌جا رد شود، قبل از قانونی که 10.10.34.x را به تونل می‌فرستد
+                if (r != null && r.optJSONArray("ip")?.optString(0) == "10.10.34.0/24" && r.optString("outboundTag") == "proxy")
+                    merged.put(quic { put("ip", JSONArray().put("10.10.34.0/24")) })
+                // قانون آخرِ «همه به تونل» (حالت بدون داده‌ی geo): بلاک QUIC باید قبل از آن باشد
+                if (!placed && r != null && r.optString("network") == "tcp,udp" && r.optString("outboundTag") == "proxy" && !r.has("ip") && !r.has("domain")) {
+                    merged.put(quic {}); placed = true
+                }
+                merged.put(old.get(k))
+            }
+            if (!placed) merged.put(quic {})
             routing.put("rules", merged)
         }
 
