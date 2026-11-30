@@ -227,4 +227,12 @@ object ConfigStore {
             stored.firstOrNull { it.group == GROUP_HERMES }?.let { select(ctx, it.id) }
         }
     }
+
+    /** بقیه‌ی مسیرهای همان اکانت، برای اینکه هسته خودش بین آن‌ها جابه‌جا شود. */
+    fun alternatesFor(ctx: Context, e: Entry): List<String> =
+        all(ctx).filter { x ->
+            x.id != e.id && x.rawOutboundJson == null && x.uri.startsWith("vless://") &&
+                ((e.account != null && x.account == e.account) ||
+                    (e.account == null && x.account == null && e.group == GROUP_HERMES && x.group == GROUP_HERMES))
+        }.map { it.uri }
 }

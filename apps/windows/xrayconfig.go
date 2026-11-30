@@ -84,6 +84,10 @@ type BuildOptions struct {
 	// emergency route: proxy outbound is the local SOCKS of the engine (no UDP)
 	Tunnel       bool
 	TunnelDirect []string // IPs the engine dials itself → always direct
+	// Alternates: the account's other routes (Reality, XHTTP, Main 2-4 …). When set, the
+	// core gets all of them and picks the healthy, fastest one by itself (observatory +
+	// balancer), switching within seconds if a route is cut — the customer only presses Connect.
+	Alternates []obj
 }
 
 type obj = map[string]any
@@ -555,8 +559,72 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 			"statsOutboundUplink": true, "statsOutboundDownlink": true,
 		}},
 	}
+	if len(o.Alternates) > 0 {
+		applyBalancer(cfg, outbound, o)
+	}
 	b, err := json.MarshalIndent(cfg, "", " ")
 	return string(b), ips, err
+}
+
+// routeKind: "fast" for routes that go straight to our server (Reality, XHTTP…), "cdn" for
+// WebSocket-over-Cloudflare routes (Main…), which degrade first when Iranian operators throttle.
+func routeKind(out obj) string {
+	if ss, ok := out["streamSettings"].(obj); ok {
+		if n, _ := ss["network"].(string); n == "ws" {
+			return "cdn"
+		}
+	}
+	return "fast"
+}
+
+// applyBalancer turns the single "proxy" outbound into a self-healing group:
+// every route of the account is an outbound; the observatory probes them all through the
+// tunnel every 20 s; traffic goes to the fastest healthy direct route (leastPing), and to a
+// Cloudflare route only if none of those answer. Rules keep saying "proxy" (now a balancer).
+func applyBalancer(cfg obj, primary obj, o BuildOptions) {
+	all := append([]obj{primary}, o.Alternates...)
+	var fast, cdn []string
+	outs := arr{}
+	for i, ob := range all {
+		tag := fmt.Sprintf("px-%d", i)
+		ob["tag"] = tag
+		if i > 0 {
+			pinAddress(ob)
+			applyMux(ob, o.Mux)
+		}
+		if routeKind(ob) == "fast" {
+			fast = append(fast, tag)
+		} else {
+			cdn = append(cdn, tag)
+		}
+		outs = append(outs, ob)
+	}
+	sel, fallback := fast, ""
+	if len(cdn) > 0 {
+		fallback = cdn[0]
+	}
+	if len(sel) == 0 { // only Cloudflare routes: balance among them
+		sel, fallback = cdn, cdn[0]
+	} else if fallback == "" {
+		fallback = fast[0]
+	}
+	rest := cfg["outbounds"].(arr)[1:] // direct, dns-out, block
+	cfg["outbounds"] = append(outs, rest...)
+	rr := cfg["routing"].(obj)
+	rules := rr["rules"].(arr)
+	for _, r := range rules {
+		m := r.(obj)
+		if m["outboundTag"] == "proxy" {
+			delete(m, "outboundTag")
+			m["balancerTag"] = "proxy"
+		}
+	}
+	rules = append(rules, rule("network", "tcp,udp", "balancerTag", "proxy"))
+	rr["rules"] = rules
+	rr["balancers"] = arr{obj{"tag": "proxy", "selector": strArr(sel...),
+		"strategy": obj{"type": "leastPing"}, "fallbackTag": fallback}}
+	cfg["observatory"] = obj{"subjectSelector": strArr(sel...),
+		"probeURL": "https://www.gstatic.com/generate_204", "probeInterval": "20s", "enableConcurrency": true}
 }
 
 func foreignDNS(tunnel bool, ip string) string {

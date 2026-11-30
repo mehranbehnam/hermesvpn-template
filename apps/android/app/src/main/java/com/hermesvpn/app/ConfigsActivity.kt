@@ -316,7 +316,7 @@ class ConfigsActivity : AppCompatActivity() {
         val cfg = try {
             VlessConfig.muxEnabled = prefs.getBoolean("mux_enabled", false)
             if (entry.rawOutboundJson != null) VlessConfig.buildXrayConfigFromOutbound(entry.rawOutboundJson, 10808)
-            else VlessConfig.buildXrayConfig(entry.uri, 10808)
+            else VlessConfig.buildXrayConfig(entry.uri, 10808, ConfigStore.alternatesFor(this, entry))
         } catch (e: Exception) {
             Toast.makeText(this, "${getString(R.string.error_config)}: ${e.message}", Toast.LENGTH_LONG).show()
             return

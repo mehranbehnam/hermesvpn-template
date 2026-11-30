@@ -66,8 +66,75 @@ object VlessConfig {
         geoAssetsReady = ok
     }
 
-    fun buildXrayConfig(vlessLink: String, socksPort: Int): String {
+    /**
+     * alternates = بقیه‌ی مسیرهای همان اکانت (Reality، XHTTP، Main 2..4).
+     * وقتی هست، هسته همه را با هم دارد و خودش سالم‌ترین و سریع‌ترین را انتخاب
+     * می‌کند و اگر مسیری قطع شد در چند ثانیه به بعدی می‌رود — مشتری فقط «اتصال»
+     * را می‌زند و هیچ‌وقت لازم نیست کانفیگ عوض کند.
+     */
+    fun buildXrayConfig(vlessLink: String, socksPort: Int, alternates: List<String> = emptyList()): String {
         tunnelMode = false
+        lastServerIps = emptyList()
+        val outbound = outboundFromLink(vlessLink)
+        if (alternates.isEmpty()) return wrapOutbound(outbound, socksPort)
+        val alts = alternates.mapNotNull { try { outboundFromLink(it) } catch (e: Exception) { null } }
+        if (alts.isEmpty()) return wrapOutbound(outbound, socksPort)
+        return applyBalancer(JSONObject(wrapOutbound(outbound, socksPort)), alts)
+    }
+
+    /** «fast» = مستقیم به سرور خودمان (Reality، XHTTP…)، «cdn» = WebSocket از راه Cloudflare (Main…). */
+    private fun routeKind(ob: JSONObject) =
+        if (ob.optJSONObject("streamSettings")?.optString("network") == "ws") "cdn" else "fast"
+
+    /** خروجی تکیِ «proxy» را به یک گروه خودترمیم تبدیل می‌کند (observatory + balancer). */
+    private fun applyBalancer(cfg: JSONObject, alts: List<JSONObject>): String {
+        val outs = cfg.getJSONArray("outbounds")
+        val primary = outs.getJSONObject(0)
+        val all = listOf(primary) + alts
+        val fast = mutableListOf<String>(); val cdn = mutableListOf<String>()
+        val newOuts = JSONArray()
+        all.forEachIndexed { i, ob ->
+            val tag = "px-$i"
+            ob.put("tag", tag)
+            if (i > 0) { pinAddress(ob, accumulate = true); applyMux(ob) }
+            if (routeKind(ob) == "fast") fast += tag else cdn += tag
+            newOuts.put(ob)
+        }
+        for (k in 1 until outs.length()) newOuts.put(outs.get(k)) // direct, dns-out, block
+        cfg.put("outbounds", newOuts)
+        var sel: List<String> = fast
+        var fallback = cdn.firstOrNull() ?: fast.firstOrNull() ?: "px-0"
+        if (fast.isEmpty()) { sel = cdn; fallback = cdn.first() }
+        val routing = cfg.getJSONObject("routing")
+        val rules = routing.optJSONArray("rules") ?: JSONArray()
+        var hasCatchAll = false
+        for (k in 0 until rules.length()) {
+            val r = rules.optJSONObject(k) ?: continue
+            if (r.optString("outboundTag") == "proxy") {
+                r.remove("outboundTag"); r.put("balancerTag", "proxy")
+                if (r.optString("network") == "tcp,udp" && !r.has("ip") && !r.has("domain")) hasCatchAll = true
+            }
+        }
+        if (!hasCatchAll) rules.put(JSONObject().apply {
+            put("type", "field"); put("network", "tcp,udp"); put("balancerTag", "proxy")
+        })
+        routing.put("rules", rules)
+        routing.put("balancers", JSONArray().put(JSONObject().apply {
+            put("tag", "proxy")
+            put("selector", JSONArray(sel))
+            put("strategy", JSONObject().put("type", "leastPing"))
+            put("fallbackTag", fallback)
+        }))
+        cfg.put("observatory", JSONObject().apply {
+            put("subjectSelector", JSONArray(sel))
+            put("probeURL", "https://www.gstatic.com/generate_204")
+            put("probeInterval", "20s")
+            put("enableConcurrency", true)
+        })
+        return cfg.toString()
+    }
+
+    private fun outboundFromLink(vlessLink: String): JSONObject {
         val uri = try {
             URI(vlessLink)
         } catch (e: Exception) {
@@ -102,8 +169,7 @@ object VlessConfig {
             })
             put("streamSettings", buildStreamSettings(security, params))
         }
-
-        return wrapOutbound(outbound, socksPort)
+        return outbound
     }
 
     /** برای کانفیگ‌هایی که کاربر مستقیم یک outbound خامِ v2ray/xray پیست
@@ -175,7 +241,7 @@ object VlessConfig {
      * VPN بیرون می‌اندازد. مشتری نباید برای درست کار کردن تلگرام تیکی
      * بزند.
      */
-    private fun pinAddress(outbound: JSONObject) {
+    private fun pinAddress(outbound: JSONObject, accumulate: Boolean = false) {
         try {
             val vnext = outbound.optJSONObject("settings")?.optJSONArray("vnext")
                 ?.optJSONObject(0) ?: return
@@ -202,7 +268,8 @@ object VlessConfig {
             t.start()
             t.join(5000)
             val ip = holder[0] ?: return
-            lastServerIps = all.toList()
+            // مسیرهای دیگرِ گروه هم باید بیرون از TUN بمانند، پس جمع می‌شوند نه جایگزین
+            lastServerIps = if (accumulate) (lastServerIps + all).distinct() else all.toList()
             // host و sni در streamSettings‌اند و دست نمی‌خورند، پس TLS سالم می‌ماند.
             vnext.put("address", ip)
             android.util.Log.i("VlessConfig", "آدرس سرور به $ip قفل شد (دامنه: $addr)")

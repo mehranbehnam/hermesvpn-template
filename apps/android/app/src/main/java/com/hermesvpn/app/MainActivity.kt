@@ -386,7 +386,7 @@ class MainActivity : AppCompatActivity() {
             val configJson = try {
                 VlessConfig.muxEnabled = getSharedPreferences("hermesvpn_prefs", MODE_PRIVATE)
                     .getBoolean("mux_enabled", false)
-                VlessConfig.buildXrayConfig(chosen, 10808)
+                VlessConfig.buildXrayConfig(chosen, 10808, result.links.map { it.uri }.filter { it != chosen && it.startsWith("vless://") })
             } catch (e: VlessConfig.ParseException) {
                 Toast.makeText(this@MainActivity, "${getString(R.string.error_config)}: ${e.message}", Toast.LENGTH_LONG).show()
                 updateStatusUi()
@@ -424,7 +424,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 VlessConfig.muxEnabled = getSharedPreferences("hermesvpn_prefs", MODE_PRIVATE)
                     .getBoolean("mux_enabled", false)
-                VlessConfig.buildXrayConfig(entry.uri, 10808)
+                VlessConfig.buildXrayConfig(entry.uri, 10808, ConfigStore.alternatesFor(this, entry))
             }
         } catch (e: VlessConfig.ParseException) {
             Toast.makeText(this, "${getString(R.string.error_config)}: ${e.message}", Toast.LENGTH_LONG).show()

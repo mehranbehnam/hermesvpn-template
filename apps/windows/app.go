@@ -362,6 +362,9 @@ func (a *App) startWithEntry(e Entry) ConnectResult {
 	killStaleCore(coreDir())
 	choosePorts()
 	opts := a.buildOptions(mode)
+	if tunnelIDOf(e) == "" && e.RawOutbound == "" {
+		opts.Alternates = a.accountAlternates(e)
+	}
 	if tid := tunnelIDOf(e); tid != "" {
 		direct, terr := startTunnel(tid)
 		if terr != nil {
@@ -409,6 +412,25 @@ func (a *App) startWithEntry(e Entry) ConnectResult {
 	a.prefs.Set("last_tun_summary", summary)
 	a.store.Select(e.ID)
 	return ConnectResult{OK: true}
+}
+
+// accountAlternates: the other routes of the same purchased account (same Account, or the
+// same HermesVPN group when the entry has no account), so the core can fail over by itself.
+func (a *App) accountAlternates(e Entry) []obj {
+	var out []obj
+	for _, x := range a.store.All() {
+		if x.ID == e.ID || x.RawOutbound != "" || !strings.HasPrefix(x.URI, "vless://") {
+			continue
+		}
+		same := (e.Account != "" && x.Account == e.Account) || (e.Account == "" && x.Account == "" && e.Group == GroupHermes && x.Group == GroupHermes)
+		if !same {
+			continue
+		}
+		if ob, err := OutboundFromURI(x.URI); err == nil {
+			out = append(out, ob)
+		}
+	}
+	return out
 }
 
 func (a *App) Disconnect() {
