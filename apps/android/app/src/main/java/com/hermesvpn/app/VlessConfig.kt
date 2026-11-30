@@ -18,6 +18,7 @@ object VlessConfig {
     /** DNSهای داخل ایران — فقط برای حل دامنه‌های ایرانی استفاده می‌شوند. */
     private const val IR_DNS_PRIMARY = "178.22.122.100"
     private const val IR_DNS_SECONDARY = "185.51.200.2"
+    private const val DNS_IN_TAG = "dns-in"
 
     /** وقتی true باشد یعنی geoip.dat و geosite.dat کنار هسته هستند و می‌شود
      * به قانون‌های ایران ارجاع داد. */
@@ -130,11 +131,14 @@ object VlessConfig {
             put("strategy", JSONObject().put("type", "leastPing"))
             put("fallbackTag", fallback)
         }))
-        cfg.put("observatory", JSONObject().apply {
+        // burst: مسیر انتخاب‌شده تا وقتی یکی از ۳ آزمایش آخرش جواب داده زنده است؛ یک آزمایشِ کند
+        // در لحظه‌ی شلوغی کل ترافیک را به پشتیبان نمی‌برد.
+        cfg.put("burstObservatory", JSONObject().apply {
             put("subjectSelector", JSONArray(sel))
-            put("probeURL", "https://www.gstatic.com/generate_204")
-            put("probeInterval", "20s")
-            put("enableConcurrency", true)
+            put("pingConfig", JSONObject().apply {
+                put("destination", "https://www.gstatic.com/generate_204")
+                put("interval", "15s"); put("sampling", 3); put("timeout", "8s")
+            })
         })
         return cfg.toString()
     }
@@ -226,9 +230,19 @@ object VlessConfig {
             ?.optJSONArray("vnext")?.optJSONObject(0)
             ?.optJSONArray("users")?.optJSONObject(0)
             ?.optString("flow") ?: ""
-        if (!muxEnabled) return
         if (flow.contains("vision", ignoreCase = true)) return
         if (outbound.has("mux")) return   // کانفیگ دستیِ کاربر را بازنویسی نکن
+        val net = outbound.optJSONObject("streamSettings")?.optString("network") ?: ""
+        if (!muxEnabled) {
+            // TCP روی اتصال‌های موازی (دانلود سریع)؛ فقط UDP — مهم‌تر از همه DNS که حالا داخل تونل
+            // است — روی یک اتصال ماندگار، تا هر جست‌وجو یک رفت‌وبرگشت باشد نه اتصال TLS تازه.
+            if (net != "ws" && net != "httpupgrade") return
+            outbound.put("mux", JSONObject().apply {
+                put("enabled", true); put("concurrency", -1)
+                put("xudpConcurrency", 16); put("xudpProxyUDP443", "reject")
+            })
+            return
+        }
         outbound.put("mux", JSONObject().apply {
             put("enabled", true)
             put("concurrency", 8)
@@ -329,6 +343,18 @@ object VlessConfig {
         val irDns = JSONArray().put(IR_DNS_PRIMARY).put(IR_DNS_SECONDARY)
 
         val rules = JSONArray()
+
+        // ★ (۳۰ آذر/Nov 2026، علت اصلیِ عکس‌های شکسته‌ی پینترست/یوتیوب) جست‌وجوهای DNS خودِ هسته
+        // باید از داخل تونل بروند. قبلاً مستقیم به 1.1.1.1 می‌رفتند، اپراتور وسط راه جواب می‌داد و
+        // دامنه‌های فیلترشده (i.pinimg.com، i.ytimg.com…) آدرس چاهک 10.10.34.35 می‌گرفتند. فقط DNS
+        // ایرانی (برای دامنه‌های .ir) مستقیم می‌ماند.
+        rules.put(JSONObject().apply {
+            put("type", "field"); put("inboundTag", JSONArray().put(DNS_IN_TAG))
+            put("ip", JSONArray().put(IR_DNS_PRIMARY).put(IR_DNS_SECONDARY)); put("outboundTag", "direct")
+        })
+        rules.put(JSONObject().apply {
+            put("type", "field"); put("inboundTag", JSONArray().put(DNS_IN_TAG)); put("outboundTag", "proxy")
+        })
 
         // درخواست‌های DNS به موتور DNS خودِ Xray سپرده می‌شوند، نه اینکه خام رد شوند
         // ★ هر مقصد IPv6 فوراً رد می‌شود.
@@ -478,6 +504,7 @@ object VlessConfig {
                 .put(if (tunnelMode) "tcp://1.1.1.1" else "1.1.1.1")
                 .put(if (tunnelMode) "tcp://8.8.8.8" else "8.8.8.8"))
             put("queryStrategy", "UseIPv4")
+            put("tag", DNS_IN_TAG)
         }
 
         val config = JSONObject().apply {
@@ -495,6 +522,7 @@ object VlessConfig {
                 put("servers", if (tunnelMode) JSONArray().put("tcp://1.1.1.1").put("tcp://8.8.8.8")
                     else JSONArray().put("1.1.1.1").put("8.8.8.8"))
                 put("queryStrategy", "UseIPv4")
+                put("tag", DNS_IN_TAG)
             })
             put("routing", routing)
             // بدون این دو، هسته‌ی Xray اصلاً ترافیک نمی‌شمارد و
@@ -546,6 +574,16 @@ object VlessConfig {
                             put("alpn", JSONArray().apply { a.split(",").forEach { put(it.trim()) } })
                         }
                     })
+                    // ClientHello در چند رکورد TLS (بدون مکث): جعبه‌های فیلترینگ نام سرور را از
+                    // اولین بسته نمی‌خوانند. TLS معتبر است؛ کلادفلر و هر سرور عادی قبولش می‌کنند.
+                    put("finalmask", JSONObject().put("tcp", JSONArray().put(JSONObject().apply {
+                        put("type", "fragment")
+                        put("settings", JSONObject().apply {
+                            put("packets", "tlshello")
+                            put("lengths", JSONArray().put("10-20").put("100-200"))
+                            put("delay", 0)
+                        })
+                    })))
                     // XHTTP از راه Cloudflare (مسیر مخصوص مخابرات)
                     if ((params["type"] ?: "tcp") in setOf("xhttp", "splithttp")) {
                         put("network", "xhttp")

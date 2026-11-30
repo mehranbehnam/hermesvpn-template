@@ -10,7 +10,7 @@ import (
 // diagBeta: owner-only beta builds send the tunnel core's log (connections, routing decisions,
 // errors) to our server every 15 s, so problems seen on the owner's own line can be diagnosed
 // from the server. Must be false in any build released to customers.
-const diagBeta = true
+const diagBeta = false
 
 const diagKey = "hv-diag-2026-11"
 

@@ -4221,7 +4221,16 @@ class PaidWebhookHandler(BaseHTTPRequestHandler):
 
     DOWNLOAD_DIR = "/var/lib/hermesvpn-downloads"
 
-    def _handle_download(self, name):
+    def do_HEAD(self):
+        # download managers ask HEAD first (size, resume support) — 501 made them fail ("File error")
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/dl/"):
+            self._handle_download(path[4:], head=True)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def _handle_download(self, name, head=False):
         """دانلود فایل‌های عمومی اپ (مثلاً نسخه‌ی ویندوز HermesVPN Connect).
         فقط نام ساده از همین پوشه سرو می‌شه — بدون مسیر، بدون ..؛ پس چیزی
         بیرون از این پوشه قابل دسترس نیست."""
@@ -4235,7 +4244,26 @@ class PaidWebhookHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         size = os.path.getsize(fpath)
-        self.send_response(200)
+        # single byte range (resume / segmented download managers)
+        start, end = 0, size - 1
+        m_rng = re.match(r"^bytes=(\d*)-(\d*)$", (self.headers.get("Range") or "").strip())
+        partial = False
+        if m_rng and (m_rng.group(1) or m_rng.group(2)) and size > 0:
+            if m_rng.group(1):
+                start = int(m_rng.group(1))
+                end = min(int(m_rng.group(2)), size - 1) if m_rng.group(2) else size - 1
+            else:
+                start = max(0, size - int(m_rng.group(2)))
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            partial = True
+        self.send_response(206 if partial else 200)
+        self.send_header("Accept-Ranges", "bytes")
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         if name.endswith(".json"):
             # update manifest: tiny, never cached, so apps see a new approved version at once
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -4247,18 +4275,24 @@ class PaidWebhookHandler(BaseHTTPRequestHandler):
         if not name.endswith(".json"):
             # بگذار Cloudflare فایل را در لبه‌ی خودش نگه دارد: دانلود از ایران از نزدیک‌ترین سرور کلادفلر می‌آید
             # نه هر بار از اوراکل. ۱۰ دقیقه، تا نسخه‌ی جدید روی لینک ثابت حداکثر ۱۰ دقیقه بعد برسد.
-            self.send_header("Cache-Control", "public, max-age=600")
-        self.send_header("Content-Length", str(size))
+            # beta builds change often: never let an edge cache mix two versions
+            self.send_header("Cache-Control", "no-store" if "beta" in name else "public, max-age=600")
+        self.send_header("Content-Length", str(end - start + 1))
         if not name.endswith(".json"):
             self.send_header("Content-Disposition", f'attachment; filename="{name}"')
         self.end_headers()
+        if head:
+            return
         try:
             with open(fpath, "rb") as f:
-                while True:
-                    chunk = f.read(256 * 1024)
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(256 * 1024, left))
                     if not chunk:
                         break
                     self.wfile.write(chunk)
+                    left -= len(chunk)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError, OSError):
             pass
 
