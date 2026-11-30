@@ -17,12 +17,12 @@ import (
 
 func balCase(t *testing.T, name string, links []string, breakFast bool) {
 	var outs []obj
-	for _, l := range links {
+	for i, l := range links {
 		ob, err := OutboundFromURI(l)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if breakFast && routeKind(ob) == "fast" {
+		if breakFast && i == 0 { // the selected route goes dead
 			ob["settings"].(obj)["vnext"].(arr)[0].(obj)["address"] = "192.0.2.1" // dead
 		}
 		outs = append(outs, ob)
@@ -74,5 +74,5 @@ func TestZZBalancer(t *testing.T) {
 	b, _ := os.ReadFile(os.Getenv("HV_LINKS"))
 	links := strings.Fields(string(b))
 	balCase(t, "all-healthy", links, false)
-	balCase(t, "fast-routes-dead", links, true)
+	balCase(t, "selected-route-dead", links, true)
 }

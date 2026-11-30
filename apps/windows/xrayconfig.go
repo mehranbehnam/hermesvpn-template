@@ -602,21 +602,25 @@ func applyBalancer(cfg obj, primary obj, o BuildOptions) {
 		}
 		outs = append(outs, ob)
 	}
-	// fallback (used only when every Reality route is down): XHTTP first if the account has it
-	// (built for operators that choke WebSocket), else the first Cloudflare route.
-	sel, fallback := fast, ""
+	// The selected route (the one the account/customer uses, normally Main) carries everything.
+	// Small probes are a poor judge: on some operators Reality passes probes but chokes real
+	// downloads, so we never move traffic to "the fastest probe". Only when the selected route
+	// stops answering does the core fall back — XHTTP first (built for operators that choke
+	// WebSocket), else the next route.
+	_ = fast
+	sel := []string{"px-0"}
+	fallback := ""
 	for i, ob := range all {
-		if ss, ok := ob["streamSettings"].(obj); ok && ss["network"] == "xhttp" && fallback == "" {
+		if i == 0 {
+			continue
+		}
+		if ss, ok := ob["streamSettings"].(obj); ok && ss["network"] == "xhttp" {
 			fallback = fmt.Sprintf("px-%d", i)
+			break
 		}
 	}
-	if fallback == "" && len(cdn) > 0 {
-		fallback = cdn[0]
-	}
-	if len(sel) == 0 { // only Cloudflare routes: balance among them
-		sel, fallback = cdn, cdn[0]
-	} else if fallback == "" {
-		fallback = fast[0]
+	if fallback == "" {
+		fallback = "px-1"
 	}
 	rest := cfg["outbounds"].(arr)[1:] // direct, dns-out, block
 	cfg["outbounds"] = append(outs, rest...)

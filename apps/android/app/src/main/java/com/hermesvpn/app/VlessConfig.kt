@@ -103,11 +103,13 @@ object VlessConfig {
         }
         for (k in 1 until outs.length()) newOuts.put(outs.get(k)) // direct, dns-out, block
         cfg.put("outbounds", newOuts)
-        var sel: List<String> = fast
-        // پشتیبان (فقط وقتی همه‌ی Realityها قطع‌اند): اول XHTTP اگر اکانت دارد، بعد اولین مسیر Cloudflare
-        val xhttp = all.indexOfFirst { it.optJSONObject("streamSettings")?.optString("network") == "xhttp" }
-        var fallback = if (xhttp >= 0) "px-$xhttp" else cdn.firstOrNull() ?: fast.firstOrNull() ?: "px-0"
-        if (fast.isEmpty()) { sel = cdn; fallback = cdn.first() }
+        // مسیر انتخاب‌شده (همان که اکانت/مشتری استفاده می‌کند، معمولاً Main) همه‌ی ترافیک را می‌برد.
+        // آزمایش‌های کوچک داور خوبی نیستند: روی بعضی اپراتورها Reality آزمایش را رد می‌کند ولی
+        // دانلود واقعی را خفه می‌کند. فقط وقتی مسیر انتخاب‌شده جواب ندهد، هسته به پشتیبان می‌رود:
+        // اول XHTTP (برای اپراتورهایی که WebSocket را خفه می‌کنند)، بعد مسیر بعدی.
+        val sel: List<String> = listOf("px-0")
+        val xhttp = all.indices.drop(1).firstOrNull { all[it].optJSONObject("streamSettings")?.optString("network") == "xhttp" }
+        val fallback = if (xhttp != null) "px-$xhttp" else "px-1"
         val routing = cfg.getJSONObject("routing")
         val rules = routing.optJSONArray("rules") ?: JSONArray()
         var hasCatchAll = false
