@@ -190,7 +190,7 @@ func tlsHelloFragment() obj {
 	return obj{"tcp": arr{obj{"type": "fragment", "settings": obj{
 		"packets": "tlshello",
 		"lengths": arr{"10-20", "100-200"},
-		"delays":  arr{"3-6", "1-2"},
+		"delay":   0, // all records in one write: no added latency per connection
 	}}}}
 }
 
@@ -414,9 +414,13 @@ func pinAddress(out obj) []string {
 // connections at once and some operators cut bursts of new TLS connections to Cloudflare, so
 // images/ChatGPT break while text loads. XHTTP multiplexes by itself; Reality uses Vision.
 func applyMux(out obj, enabled bool) {
+	udpOnly := false
 	if ss, ok := out["streamSettings"].(obj); ok {
-		if n, _ := ss["network"].(string); n == "ws" || n == "httpupgrade" {
-			enabled = true
+		if n, _ := ss["network"].(string); !enabled && (n == "ws" || n == "httpupgrade") {
+			// TCP stays on parallel connections (fast downloads); only UDP — above all the DNS
+			// lookups that now travel inside the tunnel — shares one long-lived connection, so a
+			// lookup costs one round trip instead of a new TLS connection to Cloudflare.
+			enabled, udpOnly = true, true
 		}
 	}
 	if !enabled {
@@ -443,6 +447,10 @@ func applyMux(out obj, enabled bool) {
 		}
 	}
 	if strings.Contains(strings.ToLower(flow), "vision") {
+		return
+	}
+	if udpOnly {
+		out["mux"] = obj{"enabled": true, "concurrency": -1, "xudpConcurrency": 16, "xudpProxyUDP443": "reject"}
 		return
 	}
 	out["mux"] = obj{"enabled": true, "concurrency": 8, "xudpConcurrency": 8, "xudpProxyUDP443": "reject"}
@@ -521,7 +529,15 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 		obj{"tag": "http-in", "protocol": "http", "listen": "127.0.0.1", "port": httpPort, "sniffing": sniff},
 	)
 
-	rules := arr{}
+	// The core's own DNS lookups (the answers Windows and the browser get, and IPIfNonMatch
+	// routing) must travel inside the tunnel. Sent directly, Iranian operators intercept plain DNS
+	// to 1.1.1.1/8.8.8.8 and answer filtered names (i.pinimg.com, i.ytimg.com…) with the sinkhole
+	// 10.10.34.35; Chrome/Edge then refuse to load a public page's images from that private address.
+	// Only the Iranian DNS (used for .ir names) stays direct.
+	rules := arr{
+		rule("inboundTag", strArr(dnsInTag), "ip", strArr(irDNSPrimary, irDNSSecondary), "outboundTag", "direct"),
+		rule("inboundTag", strArr(dnsInTag), "outboundTag", "proxy"),
+	}
 	if o.Tunnel {
 		// The engine runs inside this exe: its own sockets enter the TUN too, so
 		// send them (and the route's server IPs) out directly, never back into the proxy.
@@ -598,6 +614,7 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 				foreignDNS(o.Tunnel, "1.1.1.1"), foreignDNS(o.Tunnel, "8.8.8.8"),
 			},
 			"queryStrategy": "UseIPv4",
+			"tag":           dnsInTag,
 		},
 		"routing": obj{"domainStrategy": "IPIfNonMatch", "rules": rules},
 		"stats":   obj{},
@@ -690,6 +707,11 @@ func applyBalancer(cfg obj, primary obj, o BuildOptions) {
 		"sampling": 3, "timeout": "8s"}}
 }
 
+const dnsInTag = "dns-in"
+
+// foreignDNS: plain DNS to the IP, routed through the tunnel (rule on dnsInTag, UDP shares one mux
+// connection) — one round trip per lookup and out of the operator's reach. (DoH measured ~475 ms
+// per lookup on the owner's line.) The emergency DNS-tunnel engine only carries TCP.
 func foreignDNS(tunnel bool, ip string) string {
 	if tunnel {
 		return "tcp://" + ip
