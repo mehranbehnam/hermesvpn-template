@@ -102,6 +102,16 @@ type ringLog struct {
 	mu    sync.Mutex
 	lines []string
 	part  string
+	diag  []string // beta diagnostics: every core line since the last upload (bounded)
+}
+
+// TakeDiag returns and clears the lines collected for the diagnostics upload.
+func (r *ringLog) TakeDiag() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.diag
+	r.diag = nil
+	return out
 }
 
 func (r *ringLog) Write(p []byte) (int, error) {
@@ -116,6 +126,12 @@ func (r *ringLog) Write(p []byte) (int, error) {
 			continue
 		}
 		r.lines = append(r.lines, l)
+		if diagBeta {
+			r.diag = append(r.diag, l)
+			if len(r.diag) > 20000 {
+				r.diag = r.diag[len(r.diag)-20000:]
+			}
+		}
 		if len(r.lines) > 400 {
 			r.lines = r.lines[len(r.lines)-400:]
 		}
@@ -130,7 +146,7 @@ func (r *ringLog) Errors(n int) []string {
 	out := []string{}
 	for i := len(r.lines) - 1; i >= 0 && len(out) < n; i-- {
 		l := r.lines[i]
-		if strings.Contains(l, "[Warning]") || strings.Contains(l, "deprecated") || strings.HasPrefix(l, "----") || strings.HasPrefix(l, "Xray ") || strings.HasPrefix(l, "A unified platform") {
+		if strings.Contains(l, "[Warning]") || strings.Contains(l, "[Info]") || strings.Contains(l, "[Debug]") || strings.Contains(l, " accepted ") || strings.Contains(l, "deprecated") || strings.HasPrefix(l, "----") || strings.HasPrefix(l, "Xray ") || strings.HasPrefix(l, "A unified platform") {
 			continue
 		}
 		out = append([]string{l}, out...)

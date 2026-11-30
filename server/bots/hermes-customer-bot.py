@@ -4037,6 +4037,9 @@ class PaidWebhookHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         REQ_CTX.ua = self.headers.get("User-Agent", "")
         path = urllib.parse.urlparse(self.path).path
+        if path == "/app/diag":
+            self._handle_app_diag()
+            return
         if path == "/admin/order-action":
             self._handle_admin_order_action()
             return
@@ -4184,6 +4187,37 @@ class PaidWebhookHandler(BaseHTTPRequestHandler):
             return
         self.send_response(404)
         self.end_headers()
+
+    DIAG_DIR = "/var/lib/hermesvpn-diag"
+
+    def _handle_app_diag(self):
+        """owner 2026-11-30: بتای ویندوزِ خودِ مالک لاگ هسته‌ی تونل را هر ۱۵ ثانیه می‌فرستد تا مشکل
+        پینترست/ChatGPT روی خط خودش از سرور عیب‌یابی شود. فقط فایل محلی؛ نسخه‌ی مشتری این را ندارد."""
+        try:
+            if self.headers.get("X-Diag-Key", "") != "hv-diag-2026-11":
+                self.send_response(403); self.end_headers(); return
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0 or n > 4_000_000:
+                self.send_response(413); self.end_headers(); return
+            body = json.loads(self.rfile.read(n))
+            dev = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("device", "")))[:40] or "unknown"
+            os.makedirs(self.DIAG_DIR, mode=0o700, exist_ok=True)
+            fp = os.path.join(self.DIAG_DIR, dev + ".log")
+            if os.path.exists(fp) and os.path.getsize(fp) > 40_000_000:
+                os.replace(fp, fp + ".1")
+            ip = self.headers.get("CF-Connecting-IP") or self.client_address[0]
+            with open(fp, "a", encoding="utf-8") as f:
+                f.write("=== %s v=%s ip=%s info=%s\n" % (time.strftime("%H:%M:%S", time.gmtime()),
+                        str(body.get("version", ""))[:20], ip, json.dumps(body.get("info", {}), ensure_ascii=False)[:2000]))
+                for line in (body.get("lines") or [])[:25000]:
+                    f.write(str(line)[:3000] + "\n")
+            self._send_json(200, {"ok": True})
+        except Exception as e:
+            print("[diag] error:", e, flush=True)
+            try:
+                self.send_response(400); self.end_headers()
+            except Exception:
+                pass
 
     DOWNLOAD_DIR = "/var/lib/hermesvpn-downloads"
 

@@ -409,7 +409,16 @@ func pinAddress(out obj) []string {
 	return res
 }
 
+// applyMux multiplexes many browser connections over a few long-lived tunnel connections.
+// Always on for WebSocket/HTTPUpgrade (Cloudflare) routes: a page like Pinterest opens dozens of
+// connections at once and some operators cut bursts of new TLS connections to Cloudflare, so
+// images/ChatGPT break while text loads. XHTTP multiplexes by itself; Reality uses Vision.
 func applyMux(out obj, enabled bool) {
+	if ss, ok := out["streamSettings"].(obj); ok {
+		if n, _ := ss["network"].(string); n == "ws" || n == "httpupgrade" {
+			enabled = true
+		}
+	}
 	if !enabled {
 		return
 	}
@@ -436,7 +445,14 @@ func applyMux(out obj, enabled bool) {
 	if strings.Contains(strings.ToLower(flow), "vision") {
 		return
 	}
-	out["mux"] = obj{"enabled": true, "concurrency": 8, "xudpConcurrency": 8}
+	out["mux"] = obj{"enabled": true, "concurrency": 8, "xudpConcurrency": 8, "xudpProxyUDP443": "reject"}
+}
+
+func coreLogLevel() string {
+	if diagBeta {
+		return "info"
+	}
+	return "warning"
 }
 
 func rule(kv ...any) obj {
@@ -558,7 +574,7 @@ func BuildConfig(outbound obj, o BuildOptions) (string, []string, error) {
 
 	irDomains := strArr("geosite:category-ir", "domain:ir")
 	cfg := obj{
-		"log":      obj{"loglevel": "warning"},
+		"log":      obj{"loglevel": coreLogLevel()},
 		"inbounds": inbounds,
 		"outbounds": arr{
 			outbound,

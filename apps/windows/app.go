@@ -80,6 +80,7 @@ func (a *App) startup(ctx context.Context) {
 	registerProtocol()
 	cleanupOldExe()
 	go a.statsLoop()
+	go a.diagLoop()
 	go func() { _ = extractCore() }()
 	a.routes.Load()
 	for _, arg := range os.Args[1:] {
