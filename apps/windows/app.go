@@ -33,6 +33,7 @@ type App struct {
 	connecting bool
 	pendingURL string
 	lastErr    string
+	speedGen   int
 }
 
 func NewApp() *App {
@@ -385,6 +386,18 @@ func (a *App) startWithEntry(e Entry) ConnectResult {
 	choosePorts()
 	opts := a.buildOptions(mode)
 	if tunnelIDOf(e) == "" && e.RawOutbound == "" {
+		// the Cloudflare route measured fastest on this line goes first (only within the Main
+		// family: a customer who picked Reality/XHTTP keeps it)
+		if ob, err := OutboundFromURI(e.URI); err == nil && isCDNWebSocket(ob) {
+			if fast := a.prefs.GetString("route_fast:"+accountKey(e), ""); fast != "" && fast != e.URI {
+				for _, x := range a.store.All() {
+					if x.URI == fast && x.RawOutbound == "" && accountKey(x) == accountKey(e) && x.Group == e.Group {
+						e = x
+						break
+					}
+				}
+			}
+		}
 		opts.Alternates = a.accountAlternates(e)
 	}
 	if tid := tunnelIDOf(e); tid != "" {
@@ -435,6 +448,10 @@ func (a *App) startWithEntry(e Entry) ConnectResult {
 	if mode == "tun" {
 		go flushDNS()
 	}
+	if len(routeTestPorts) > 1 && len(opts.Alternates) > 0 {
+		a.speedGen++
+		go a.speedCheck(a.speedGen, e, opts.Alternates, copyPorts(routeTestPorts))
+	}
 	a.store.Select(e.ID)
 	return ConnectResult{OK: true}
 }
@@ -449,7 +466,14 @@ func accountKey(e Entry) string {
 // accountAlternates: the other routes of the same purchased account (same Account, or the
 // same HermesVPN group when the entry has no account), so the core can fail over by itself.
 func (a *App) accountAlternates(e Entry) []obj {
+	obs, _ := a.accountAlternateList(e)
+	return obs
+}
+
+// accountAlternateList returns the account's other routes and their links, in the same order.
+func (a *App) accountAlternateList(e Entry) ([]obj, []string) {
 	var out []obj
+	var uris []string
 	for _, x := range a.store.All() {
 		if x.ID == e.ID || x.RawOutbound != "" || !strings.HasPrefix(x.URI, "vless://") {
 			continue
@@ -460,9 +484,10 @@ func (a *App) accountAlternates(e Entry) []obj {
 		}
 		if ob, err := OutboundFromURI(x.URI); err == nil {
 			out = append(out, ob)
+			uris = append(uris, x.URI)
 		}
 	}
-	return out
+	return out, uris
 }
 
 func (a *App) Disconnect() {

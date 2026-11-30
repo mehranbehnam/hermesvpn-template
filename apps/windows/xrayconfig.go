@@ -646,6 +646,16 @@ func routeKind(out obj) string {
 // every route of the account is an outbound; the observatory probes them all through the
 // tunnel every 20 s; traffic goes to the fastest healthy direct route (leastPing), and to a
 // Cloudflare route only if none of those answer. Rules keep saying "proxy" (now a balancer).
+// routeTestPorts[i] = local SOCKS port that reaches route px-i only; filled by applyBalancer for
+// the Cloudflare WebSocket routes (Main, Main 2/3/4) so the app can time them in the background.
+var routeTestPorts = map[int]int{}
+
+// isCDNWebSocket: a WebSocket+TLS route through Cloudflare (the "Main" family).
+func isCDNWebSocket(ob obj) bool {
+	ss, ok := ob["streamSettings"].(obj)
+	return ok && ss["network"] == "ws" && ss["security"] == "tls"
+}
+
 func applyBalancer(cfg obj, primary obj, o BuildOptions) {
 	all := append([]obj{primary}, o.Alternates...)
 	var fast, cdn []string
@@ -684,6 +694,20 @@ func applyBalancer(cfg obj, primary obj, o BuildOptions) {
 	if fallback == "" {
 		fallback = "px-1"
 	}
+	routeTestPorts = map[int]int{}
+	testRules := arr{}
+	ins := cfg["inbounds"].(arr)
+	for i, ob := range all {
+		if !isCDNWebSocket(ob) {
+			continue
+		}
+		port := freePort(0)
+		tag := fmt.Sprintf("t-%d", i)
+		routeTestPorts[i] = port
+		ins = append(ins, obj{"tag": tag, "protocol": "socks", "listen": "127.0.0.1", "port": port, "settings": obj{"udp": false}})
+		testRules = append(testRules, rule("inboundTag", strArr(tag), "outboundTag", fmt.Sprintf("px-%d", i)))
+	}
+	cfg["inbounds"] = ins
 	rest := cfg["outbounds"].(arr)[1:] // direct, dns-out, block
 	cfg["outbounds"] = append(outs, rest...)
 	rr := cfg["routing"].(obj)
@@ -696,7 +720,7 @@ func applyBalancer(cfg obj, primary obj, o BuildOptions) {
 		}
 	}
 	rules = append(rules, rule("network", "tcp,udp", "balancerTag", "proxy"))
-	rr["rules"] = rules
+	rr["rules"] = append(testRules, rules...)
 	rr["balancers"] = arr{obj{"tag": "proxy", "selector": strArr(sel...),
 		"strategy": obj{"type": "leastPing"}, "fallbackTag": fallback}}
 	// burst observatory: the selected route counts as alive while ANY of its last 3 checks
