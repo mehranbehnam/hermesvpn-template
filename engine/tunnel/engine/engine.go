@@ -82,6 +82,7 @@ type Tunnel struct {
 
 	mu       sync.Mutex
 	mdnsStop func()
+	mdnsAddr string
 	client   *ssh.Client
 	dc     *dnsttc.Client
 	closed bool
@@ -199,43 +200,56 @@ func Start(cfg Config, h Hooks) (*Tunnel, error) {
 	return t, nil
 }
 
-// startMasterDNS: the MasterDnsVPN client serves the SOCKS5 port itself.
+// startMasterDNS: the MasterDnsVPN client gives a raw pipe (TCP mode) to the server's sshd;
+// SSH with the customer's own account runs over it, exactly like the dnstt route — so every
+// customer can be cut off on the server (lock the account) at any time.
 func startMasterDNS(cfg Config, h Hooks) (*Tunnel, error) {
 	m := cfg.MDNS
 	if m.Domain == "" || m.Key == "" {
 		return nil, errors.New("master dns: domain/key missing")
 	}
+	if cfg.SSH.User == "" {
+		return nil, errors.New("master dns: account missing")
+	}
 	if m.Method == 0 {
 		m.Method = 2
 	}
-	t := &Tunnel{cfg: cfg, hooks: h, State: "connecting"}
-	stop, err := mdns.Start(mdns.Options{Domain: m.Domain, Key: m.Key, Method: m.Method, Listen: cfg.Socks,
-		Resolvers: m.Resolvers, DataDir: cfg.DataDir, Log: func(s string) { t.logf("%s", s) }})
+	pl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	pipeAddr := pl.Addr().String()
+	pl.Close()
+	t := &Tunnel{cfg: cfg, hooks: h, State: "connecting", mdnsAddr: pipeAddr}
+	stop, err := mdns.Start(mdns.Options{Domain: m.Domain, Key: m.Key, Method: m.Method, Listen: pipeAddr,
+		Protocol: "TCP", Resolvers: m.Resolvers, DataDir: cfg.DataDir, Log: func(s string) { t.logf("%s", s) }})
 	if err != nil {
 		return nil, err
 	}
 	t.mdnsStop = stop
-	t.State = "connected"
+	ln, err := net.Listen("tcp", cfg.Socks)
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	t.ln = ln
+	if _, err := t.sshClient(); err != nil {
+		t.logf("first connect failed: %v", err)
+		ln.Close()
+		stop()
+		return nil, err
+	}
+	go t.serve()
+	go t.keepalive()
 	return t, nil
 }
 
-func (t *Tunnel) Addr() string {
-	if t.ln == nil {
-		return t.cfg.Socks
-	}
-	return t.ln.Addr().String()
-}
+func (t *Tunnel) Addr() string { return t.ln.Addr().String() }
 
 func (t *Tunnel) Close() {
 	t.mu.Lock()
-	if t.mdnsStop != nil {
-		stop := t.mdnsStop
-		t.mdnsStop = nil
-		t.closed = true
-		t.mu.Unlock()
-		stop()
-		return
-	}
+	stop := t.mdnsStop
+	t.mdnsStop = nil
 	t.closed = true
 	c, d := t.client, t.dc
 	t.client, t.dc = nil, nil
@@ -246,6 +260,9 @@ func (t *Tunnel) Close() {
 	}
 	if d != nil {
 		d.Close()
+	}
+	if stop != nil {
+		stop()
 	}
 }
 
@@ -279,6 +296,9 @@ func (t *Tunnel) transport(ctx context.Context) (net.Conn, error) {
 		return dc.Open(ctx)
 	case "ssh":
 		return t.dialTCP(ctx, net.JoinHostPort(c.SSH.Host, strconv.Itoa(portOr(c.SSH.Port, 22))))
+	case "masterdns":
+		var d net.Dialer // local pipe of the Master DNS client: never through the app's hooks
+		return d.DialContext(ctx, "tcp", t.mdnsAddr)
 	case "ssh-ws":
 		target := c.WS.Connect
 		if target == "" {

@@ -3391,21 +3391,62 @@ def hvpn_make(chat_id, name, days):
 
 
 MDNS_MAKER = "/usr/local/bin/hermesvpn-mdns.py"
+MDNS_WAIT = {}   # chat_id -> "new"
 MDNS_INFO = ("🛰 Master DNS — مسیر اضطراری دوم (جدا از «تونل DNS»)\n"
-             "وقتی اینترنت بین‌الملل قطع یا خیلی محدود است و فقط DNS کار می‌کند، اینترنت را از داخل DNS رد می‌کند. "
-             "سرور: aragorn، دامنه‌ی جدا (m.example.com)، کلید جدا.\n"
-             "فایل قفل‌دار را در اپ HermesVPN Connect باز کن؛ اتصال اول تا حدود یک دقیقه طول می‌کشد.")
+             "وقتی اینترنت بین‌الملل قطع یا خیلی محدود است و فقط DNS کار می‌کند، اینترنت را از داخل DNS رد می‌کند.\n"
+             "هر مشتری حساب جدای خودش را دارد و هر وقت بخواهی با یک دکمه قطع/وصل/حذف می‌شود.")
+
+
+def mdns_cmd(*args, timeout=90):
+    try:
+        r = subprocess.run(["sudo", "-u", "ubuntu", MDNS_MAKER] + [str(x) for x in args],
+                           capture_output=True, text=True, timeout=timeout)
+        return json.loads(r.stdout or "{}")
+    except Exception as e:
+        return {"ok": False, "error": type(e).__name__}
+
+
+def mdns_list_page(chat_id, message_id=None):
+    def _run():
+        d = mdns_cmd("list")
+        accs = [a for a in d.get("accounts", []) if a["name"] != "owner"]
+        if not accs:
+            txt = MDNS_INFO + "\n\nهنوز حساب Master DNS برای مشتری ساخته نشده."
+            kb = []
+        else:
+            act = sum(1 for a in accs if a["status"] == "active")
+            txt = MDNS_INFO + f"\n\nحساب‌ها ({len(accs)} — فعال {act}، قطع {len(accs) - act}). روی هر حساب بزن:"
+            kb = [[{"text": ("🔵 " if a["status"] == "active" else "⛔️ ") + a["name"], "callback_data": f"mdacc:{a['name']}"}]
+                  for a in accs[:60]]
+        kb.append([{"text": "➕ حساب جدید", "callback_data": "mdnew"}, {"text": "🔒 فایل تست من (۷ روز)", "callback_data": "mdfile:owner:7"}])
+        kb.append([{"text": "🔄 تازه‌سازی", "callback_data": "mdlist"}])
+        if message_id:
+            try:
+                edit_message(chat_id, message_id, txt, reply_markup=inline(kb)); return
+            except Exception:
+                pass
+        send_message(chat_id, txt, reply_markup=inline(kb))
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def mdns_acc_page(chat_id, message_id, name):
+    d = mdns_cmd("list")
+    acc = next((a for a in d.get("accounts", []) if a["name"] == name), None)
+    if not acc:
+        edit_message(chat_id, message_id, f"حساب «{name}» پیدا نشد."); return
+    on = acc["status"] == "active"
+    txt = f"🛰 حساب Master DNS «{name}» — {'🔵 فعال' if on else '⛔️ قطع'}"
+    kb = [[{"text": f"🔒 فایل {x} روزه", "callback_data": f"mdfile:{name}:{x}"} for x in (7, 30, 90)]] if on else []
+    kb.append([{"text": "⛔️ قطع دسترسی" if on else "✅ وصل دوباره", "callback_data": f"md{'off' if on else 'on'}:{name}"},
+               {"text": "🗑 حذف", "callback_data": f"mddelq:{name}"}])
+    kb.append([{"text": "↩️ فهرست", "callback_data": "mdlist"}])
+    edit_message(chat_id, message_id, txt, reply_markup=inline(kb))
 
 
 def mdns_make(chat_id, label, days):
     """فایل قفل‌دار Master DNS. تلگرام: خود فایل برای صاحب؛ بله: لینک hvpn:// فقط در دفترچه."""
     def _run():
-        try:
-            r = subprocess.run(["sudo", "-u", "ubuntu", MDNS_MAKER, "make", label, str(days)],
-                               capture_output=True, text=True, timeout=60)
-            d = json.loads(r.stdout or "{}")
-        except Exception as e:
-            d = {"ok": False, "error": type(e).__name__}
+        d = mdns_cmd("make", label, days)
         if not d.get("ok"):
             send_message(chat_id, "⚠️ فایل Master DNS ساخته نشد: " + str(d.get("error", "خطای نامعلوم"))); return
         until = datetime.fromtimestamp(d["expires"], IRAN_TZ).strftime("%Y-%m-%d")
@@ -3472,15 +3513,13 @@ def apps_download(chat_id):
 
 def handle_menu_button(chat_id, text):
     AF_WAIT.pop(chat_id, None) if text in (MENU_HOME, "📊 داشبورد") or text in MENU_CATS else None
+    MDNS_WAIT.pop(chat_id, None) if text in (MENU_HOME, "📊 داشبورد") or text in MENU_CATS else None
     if text == "📡 پراکسی تلگرام":
         af_run(chat_id, "mtproto"); return True
     if text == "📲 دانلود اپ‌ها":
         apps_download(chat_id); return True
     if text == "🛰 Master DNS":
-        send_message(chat_id, MDNS_INFO, reply_markup=inline([
-            [{"text": "🔒 فایل تست من (۷ روز)", "callback_data": "mdnsd:owner:7"}],
-            [{"text": f"👤 فایل برای مشتری — {d} روز", "callback_data": f"mdnsd:customer:{d}"} for d in (7, 30, 90)]]))
-        return True
+        mdns_list_page(chat_id); return True
     if text == "🧭 تونل DNS (حساب من)":
         af_run(chat_id, "dns")
         send_message(chat_id, "برای اپ HermesVPN هم می‌خواهی؟",
@@ -3654,6 +3693,21 @@ def handle_text(chat_id, text):
         return
 
     if handle_menu_button(chat_id, stripped):
+        return
+
+    if chat_id in MDNS_WAIT:
+        MDNS_WAIT.pop(chat_id)
+        name = af_clean_name(stripped) if " " not in stripped.strip() else None
+        if not name:
+            send_message(chat_id, "اسم معتبر نیست (حروف کوچک انگلیسی و عدد، با حرف شروع شود، ۳ تا ۱۶ حرف). دوباره از «🛰 Master DNS» بزن.")
+            return
+        def _mk():
+            d = mdns_cmd("add", name)
+            if not d.get("ok"):
+                send_message(chat_id, "⚠️ " + str(d.get("error", "خطا"))); return
+            send_message(chat_id, f"✅ حساب Master DNS «{name}» ساخته شد. فایل قفل‌دارش چند روز باشد؟",
+                         reply_markup=inline([[{"text": f"{x} روز", "callback_data": f"mdfile:{name}:{x}"} for x in (7, 30, 90)]]))
+        threading.Thread(target=_mk, daemon=True).start()
         return
 
     if chat_id in AF_WAIT:
@@ -4364,12 +4418,47 @@ def handle_callback(chat_id, callback_id, data, message_id):
             send_message(chat_id, f"🔒 فایل قفل‌دار «{name}» چند روز اعتبار داشته باشد؟",
                          reply_markup=inline([[{"text": f"{d} روز", "callback_data": f"afhvpnd:{name}:{d}"} for d in (7, 30, 90)]]))
         return
-    if data.startswith("mdnsd:"):
+    if data == "mdlist":
+        answer_callback(callback_id); mdns_list_page(chat_id, message_id); return
+    if data == "mdnew":
         answer_callback(callback_id)
-        _, label, days = (data.split(":") + ["", ""])[:3]
-        if label in ("owner", "customer") and days.isdigit():
-            edit_message(chat_id, message_id, f"⏳ ساخت فایل Master DNS «{label}» ({days} روز)…")
-            mdns_make(chat_id, label, int(days))
+        MDNS_WAIT[chat_id] = "new"
+        send_message(chat_id, "اسم حساب Master DNS را بفرست (حروف کوچک انگلیسی و عدد، ۳ تا ۱۶ حرف — معمولاً همان نام اکانت مشتری).")
+        return
+    if data.startswith("mdacc:"):
+        answer_callback(callback_id)
+        name = af_clean_name(data.split(":", 1)[1])
+        if name:
+            mdns_acc_page(chat_id, message_id, name)
+        return
+    if data.startswith("mdfile:"):
+        answer_callback(callback_id)
+        _, name, days = (data.split(":") + ["", ""])[:3]
+        name = "owner" if name == "owner" else af_clean_name(name)
+        if name and days.isdigit():
+            send_message(chat_id, f"⏳ ساخت فایل Master DNS «{name}» ({days} روز)…")
+            mdns_make(chat_id, name, int(days))
+        return
+    if data.startswith(("mdoff:", "mdon:", "mddel:")):
+        answer_callback(callback_id)
+        op, name = data.split(":", 1)
+        name = af_clean_name(name)
+        if name:
+            d = mdns_cmd({"mdoff": "off", "mdon": "on", "mddel": "del"}[op], name)
+            if not d.get("ok"):
+                send_message(chat_id, "⚠️ " + str(d.get("error", "خطا"))); return
+            if op == "mddel":
+                edit_message(chat_id, message_id, f"🗑 حساب Master DNS «{name}» حذف شد و اتصال‌هایش قطع شد.")
+            else:
+                mdns_acc_page(chat_id, message_id, name)
+        return
+    if data.startswith("mddelq:"):
+        answer_callback(callback_id)
+        name = af_clean_name(data.split(":", 1)[1])
+        if name:
+            edit_message(chat_id, message_id, f"حساب Master DNS «{name}» کامل حذف و اتصال‌هایش قطع شود؟",
+                         reply_markup=inline([[{"text": "✅ بله، حذف کن", "callback_data": f"mddel:{name}"},
+                                               {"text": "↩️ نه", "callback_data": f"mdacc:{name}"}]]))
         return
     if data.startswith("afhvpnd:"):
         answer_callback(callback_id)

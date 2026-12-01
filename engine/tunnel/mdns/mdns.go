@@ -29,7 +29,8 @@ type Options struct {
 	Domain    string
 	Key       string
 	Method    int      // 2 = ChaCha20
-	Listen    string   // SOCKS5 listen host:port
+	Listen    string   // local listen host:port
+	Protocol  string   // "TCP" (raw pipe to the server's forward target) or "SOCKS5"
 	Resolvers []string // empty = DefaultResolvers
 	DataDir   string   // writable dir for the resolver list / caches
 	Log       func(string)
@@ -42,7 +43,7 @@ func (o Options) resolvers() []string {
 	return DefaultResolvers
 }
 
-// Start launches the client and returns once its local SOCKS5 port accepts connections.
+// Start launches the client and returns once its local port accepts connections.
 func Start(o Options) (stop func(), err error) {
 	host, port, err := net.SplitHostPort(o.Listen)
 	if err != nil {
@@ -60,12 +61,16 @@ func Start(o Options) (stop func(), err error) {
 	if err := os.WriteFile(rf, []byte(strings.Join(o.resolvers(), "\n")+"\n"), 0o600); err != nil {
 		return nil, err
 	}
+	proto := o.Protocol
+	if proto == "" {
+		proto = "TCP"
+	}
 	var p int
 	for _, ch := range port {
 		p = p*10 + int(ch-'0')
 	}
 	raw, _ := json.Marshal(map[string]any{
-		"PROTOCOL_TYPE": "SOCKS5", "DOMAINS": []string{o.Domain},
+		"PROTOCOL_TYPE": proto, "DOMAINS": []string{o.Domain},
 		"DATA_ENCRYPTION_METHOD": o.Method, "ENCRYPTION_KEY": o.Key,
 		"LISTEN_IP": host, "LISTEN_PORT": p,
 		"LOCAL_DNS_ENABLED": false, "LOCAL_DNS_CACHE_PERSIST_TO_FILE": false,
