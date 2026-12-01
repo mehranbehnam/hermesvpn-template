@@ -23,8 +23,8 @@ android {
         targetSdk = 35
         // هر انتشار باید versionCode/versionName تازه بگیرد؛ وقتی همه ۱ بودند،
         // از تنظیمات اندروید نمی‌شد فهمید نسخه‌ی جدید واقعاً نصب شده یا نه.
-        versionCode = 32
-        versionName = "0.7.0"
+        versionCode = 33
+        versionName = "0.7.1"
         buildConfigField("String", "BUILD_STAMP", "\"1001-1130\"")
     }
 

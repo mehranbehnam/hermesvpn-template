@@ -46,7 +46,7 @@ func normalizeTunnel(raw string) string {
 		var c engine.Config
 		if json.Unmarshal([]byte(t), &c) == nil {
 			switch c.Mode {
-			case "dnstt", "ssh-ws", "ssh":
+			case "dnstt", "ssh-ws", "ssh", "masterdns":
 				return t
 			}
 		}
@@ -67,6 +67,8 @@ func tunnelLabel(mode string) string {
 	switch mode {
 	case "dnstt":
 		return "DNS"
+	case "masterdns":
+		return "Master DNS"
 	case "ssh-ws":
 		return "SSH-WS"
 	}
@@ -164,6 +166,7 @@ func startTunnel(id string) ([]string, error) {
 		}
 	}
 	cfg.Socks = "127.0.0.1:" + itoa(tunnelSocksPort)
+	cfg.DataDir = dataDir()
 	t, err := engine.Start(cfg, engine.Hooks{Log: func(string) {}})
 	if err != nil {
 		if locked {

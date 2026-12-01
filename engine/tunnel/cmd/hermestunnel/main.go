@@ -46,6 +46,7 @@ func main() {
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	socks := fs.String("socks", "", "local SOCKS5 listen address")
 	hostmap := fs.String("map", "", "host=ip,host=ip (resolved by the app)")
+	datadir := fs.String("data", "", "writable directory (Master DNS state)")
 	fs.Parse(os.Args[2:])
 	cfg, locked, err := load()
 	if err != nil {
@@ -67,6 +68,9 @@ func main() {
 	}
 	if *socks != "" {
 		cfg.Socks = *socks
+	}
+	if *datadir != "" {
+		cfg.DataDir = *datadir
 	}
 	if *hostmap != "" {
 		m := map[string]string{}

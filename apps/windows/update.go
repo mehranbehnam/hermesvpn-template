@@ -15,8 +15,8 @@ import (
 
 // Version of this Windows build. Bump on every release (UpdateChecker compares versionCode).
 const (
-	AppVersionCode = 26
-	AppVersionName = "1.0.25"
+	AppVersionCode = 27
+	AppVersionName = "1.0.26"
 	AppBuildStamp  = "win-20261104"
 )
 

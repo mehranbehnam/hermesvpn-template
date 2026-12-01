@@ -24,7 +24,7 @@ object Tunnels {
     private const val TAG = "Tunnels"
     const val SOCKS_PORT = 10820
     const val MARK = "hvpn"
-    private val MODES = setOf("dnstt", "ssh-ws", "ssh")
+    private val MODES = setOf("dnstt", "ssh-ws", "ssh", "masterdns")
 
     private const val LIB = "libhermestunnel.so"
 
@@ -92,6 +92,7 @@ object Tunnels {
 
     fun label(mode: String) = when (mode) {
         "dnstt" -> "DNS"
+        "masterdns" -> "Master DNS"
         "ssh-ws" -> "SSH-WS"
         else -> "SSH"
     }
@@ -156,7 +157,7 @@ object Tunnels {
             } catch (e: Exception) { Log.w(TAG, "resolve $h: ${e.message}") }
         }
         bypassIps = ips.distinct()
-        val cmd = try { command(ctx, "run", "-socks", "127.0.0.1:$SOCKS_PORT").toMutableList() }
+        val cmd = try { command(ctx, "run", "-socks", "127.0.0.1:$SOCKS_PORT", "-data", ctx.filesDir.absolutePath).toMutableList() }
             catch (e: Exception) { lastError = e.message; return false }
         if (map.isNotEmpty()) { cmd += "-map"; cmd += map.joinToString(",") }
         return try {
@@ -181,7 +182,7 @@ object Tunnels {
             }
             t.isDaemon = true
             t.start()
-            val deadline = System.currentTimeMillis() + 75_000
+            val deadline = System.currentTimeMillis() + 125_000  // Master DNS tests resolvers first (up to ~2 min)
             while (!ready && lastError == null && p.isAlive && System.currentTimeMillis() < deadline) {
                 (this as Object).wait(1000)
             }

@@ -9,7 +9,9 @@ import urllib.request
 
 KEY_FILE = "/root/.hermesvpn-openrouter-key"
 MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"   # default = free
-HAIKU = "anthropic/claude-haiku-5.5"   # owner 2026-11-17: Haiku ONLY for the admin bot (and Agent Hermes admin/leyla on Hetzner), not customer support
+# owner 2026-12-01: «ربات ادمین رو هم از Claude بردار و فقط مدل رایگان بذار» — free chain only.
+# To bring Haiku back later: HAIKU = "anthropic/claude-haiku-5.5"
+HAIKU = None
 # owner 2026-11-17: «مدل رایگان‌های خودمان را هم وصل کن» — اگر Haiku جواب نداد (سقف ۵ دلار، خطای سرویس، کندی)،
 # به ترتیب Agent Hermes سراغ رایگان‌ها برو: اول ERNIE (همان پشتیبان اول Agent Hermes)، بعد رایگان‌های OpenRouter
 # که ابزار (tool calling) پشتیبانی می‌کنند. Gemini/LongCat/StepFun/Dahl کلیدشان روی هتزنر است و اینجا نیستند.

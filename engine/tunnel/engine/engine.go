@@ -26,11 +26,12 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"hermesvpn/tunnel/dnsttc"
+	"hermesvpn/tunnel/mdns"
 )
 
 type Config struct {
 	Name string `json:"name,omitempty"`
-	Mode string `json:"mode"` // dnstt | ssh-ws | ssh
+	Mode string `json:"mode"` // dnstt | ssh-ws | ssh | masterdns
 	SSH  struct {
 		Host    string `json:"host,omitempty"` // for ssh / ssh-ws when no ws.connect
 		Port    int    `json:"port,omitempty"`
@@ -54,6 +55,14 @@ type Config struct {
 		Payload  string `json:"payload,omitempty"`  // HTTP Custom style, [crlf] [host] [path]
 		Insecure bool   `json:"insecure,omitempty"` // skip cert check (fake SNI)
 	} `json:"ws"`
+	// Master DNS (MasterDnsVPN) — a separate DNS route, own domain and key
+	MDNS struct {
+		Domain    string   `json:"domain"`
+		Key       string   `json:"key"`
+		Method    int      `json:"method,omitempty"` // default 2 (ChaCha20)
+		Resolvers []string `json:"resolvers,omitempty"`
+	} `json:"mdns"`
+	DataDir string `json:"datadir,omitempty"` // writable dir (set by the app, not in files)
 	Socks   string `json:"socks,omitempty"`   // listen address, default 127.0.0.1:10820
 	Expires int64  `json:"expires,omitempty"` // unix seconds, 0 = never (locked files)
 	ID      string `json:"id,omitempty"`
@@ -71,8 +80,9 @@ type Tunnel struct {
 	hooks Hooks
 	ln    net.Listener
 
-	mu     sync.Mutex
-	client *ssh.Client
+	mu       sync.Mutex
+	mdnsStop func()
+	client   *ssh.Client
 	dc     *dnsttc.Client
 	closed bool
 	// counters
@@ -123,6 +133,14 @@ func (c *Config) BypassHosts() []string {
 		}
 	case "ssh":
 		add(c.SSH.Host, "")
+	case "masterdns":
+		rs := c.MDNS.Resolvers
+		if len(rs) == 0 {
+			rs = mdns.DefaultResolvers
+		}
+		for _, r := range rs {
+			add(r, "")
+		}
 	}
 	return out
 }
@@ -160,6 +178,8 @@ func Start(cfg Config, h Hooks) (*Tunnel, error) {
 	}
 	switch cfg.Mode {
 	case "dnstt", "ssh-ws", "ssh":
+	case "masterdns":
+		return startMasterDNS(cfg, h)
 	default:
 		return nil, fmt.Errorf("unknown mode %q", cfg.Mode)
 	}
@@ -179,10 +199,43 @@ func Start(cfg Config, h Hooks) (*Tunnel, error) {
 	return t, nil
 }
 
-func (t *Tunnel) Addr() string { return t.ln.Addr().String() }
+// startMasterDNS: the MasterDnsVPN client serves the SOCKS5 port itself.
+func startMasterDNS(cfg Config, h Hooks) (*Tunnel, error) {
+	m := cfg.MDNS
+	if m.Domain == "" || m.Key == "" {
+		return nil, errors.New("master dns: domain/key missing")
+	}
+	if m.Method == 0 {
+		m.Method = 2
+	}
+	t := &Tunnel{cfg: cfg, hooks: h, State: "connecting"}
+	stop, err := mdns.Start(mdns.Options{Domain: m.Domain, Key: m.Key, Method: m.Method, Listen: cfg.Socks,
+		Resolvers: m.Resolvers, DataDir: cfg.DataDir, Log: func(s string) { t.logf("%s", s) }})
+	if err != nil {
+		return nil, err
+	}
+	t.mdnsStop = stop
+	t.State = "connected"
+	return t, nil
+}
+
+func (t *Tunnel) Addr() string {
+	if t.ln == nil {
+		return t.cfg.Socks
+	}
+	return t.ln.Addr().String()
+}
 
 func (t *Tunnel) Close() {
 	t.mu.Lock()
+	if t.mdnsStop != nil {
+		stop := t.mdnsStop
+		t.mdnsStop = nil
+		t.closed = true
+		t.mu.Unlock()
+		stop()
+		return
+	}
 	t.closed = true
 	c, d := t.client, t.dc
 	t.client, t.dc = nil, nil

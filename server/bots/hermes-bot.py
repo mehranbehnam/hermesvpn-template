@@ -298,7 +298,7 @@ MENU_CATS = {
     "🆘 مسیرهای اضطراری": [
         ["📡 پراکسی تلگرام", "🧭 تونل DNS (حساب من)"],
         ["➕ حساب تونل برای مشتری", "📋 فهرست حساب‌ها"],
-        ["📲 دانلود اپ‌ها"],
+        ["🛰 Master DNS", "📲 دانلود اپ‌ها"],
     ],
     "📣 فروش و تبلیغ": [
         ["🎁 دعوت‌ها", "📣 یادآوری به خریداران"],
@@ -3390,6 +3390,35 @@ def hvpn_make(chat_id, name, days):
     threading.Thread(target=_run, daemon=True).start()
 
 
+MDNS_MAKER = "/usr/local/bin/hermesvpn-mdns.py"
+MDNS_INFO = ("🛰 Master DNS — مسیر اضطراری دوم (جدا از «تونل DNS»)\n"
+             "وقتی اینترنت بین‌الملل قطع یا خیلی محدود است و فقط DNS کار می‌کند، اینترنت را از داخل DNS رد می‌کند. "
+             "سرور: aragorn، دامنه‌ی جدا (m.example.com)، کلید جدا.\n"
+             "فایل قفل‌دار را در اپ HermesVPN Connect باز کن؛ اتصال اول تا حدود یک دقیقه طول می‌کشد.")
+
+
+def mdns_make(chat_id, label, days):
+    """فایل قفل‌دار Master DNS. تلگرام: خود فایل برای صاحب؛ بله: لینک hvpn:// فقط در دفترچه."""
+    def _run():
+        try:
+            r = subprocess.run(["sudo", "-u", "ubuntu", MDNS_MAKER, "make", label, str(days)],
+                               capture_output=True, text=True, timeout=60)
+            d = json.loads(r.stdout or "{}")
+        except Exception as e:
+            d = {"ok": False, "error": type(e).__name__}
+        if not d.get("ok"):
+            send_message(chat_id, "⚠️ فایل Master DNS ساخته نشد: " + str(d.get("error", "خطای نامعلوم"))); return
+        until = datetime.fromtimestamp(d["expires"], IRAN_TZ).strftime("%Y-%m-%d")
+        head = f"🛰 فایل قفل‌دار Master DNS «{label}» — اعتبار تا {until} (شناسه {d['id']})"
+        if BALE_MODE:
+            bale_private_note(f"Master DNS: mdns-hvpn {label}",
+                              head + "\n\nلینک (در اپ: افزودن کانفیگ → چسباندن لینک):\n" + d["link"] + "\n\n" + HVPN_HOWTO)
+            send_message(chat_id, "✅ فایل Master DNS ساخته شد — لینکش در دفترچه‌ی خصوصی (Google Docs) ثبت شد.")
+            return
+        send_document(chat_id, d["path"], caption=head + "\n\n" + HVPN_HOWTO + "\n\nاین فایل را خودت برای مشتری بفرست.")
+    threading.Thread(target=_run, daemon=True).start()
+
+
 def af_clean_name(t):
     n = re.sub(r"[^a-z0-9]", "", (t or "").lower())
     n = re.sub(r"^[0-9]+", "", n)[:16]
@@ -3447,6 +3476,11 @@ def handle_menu_button(chat_id, text):
         af_run(chat_id, "mtproto"); return True
     if text == "📲 دانلود اپ‌ها":
         apps_download(chat_id); return True
+    if text == "🛰 Master DNS":
+        send_message(chat_id, MDNS_INFO, reply_markup=inline([
+            [{"text": "🔒 فایل تست من (۷ روز)", "callback_data": "mdnsd:owner:7"}],
+            [{"text": f"👤 فایل برای مشتری — {d} روز", "callback_data": f"mdnsd:customer:{d}"} for d in (7, 30, 90)]]))
+        return True
     if text == "🧭 تونل DNS (حساب من)":
         af_run(chat_id, "dns")
         send_message(chat_id, "برای اپ HermesVPN هم می‌خواهی؟",
@@ -4329,6 +4363,13 @@ def handle_callback(chat_id, callback_id, data, message_id):
         if name:
             send_message(chat_id, f"🔒 فایل قفل‌دار «{name}» چند روز اعتبار داشته باشد؟",
                          reply_markup=inline([[{"text": f"{d} روز", "callback_data": f"afhvpnd:{name}:{d}"} for d in (7, 30, 90)]]))
+        return
+    if data.startswith("mdnsd:"):
+        answer_callback(callback_id)
+        _, label, days = (data.split(":") + ["", ""])[:3]
+        if label in ("owner", "customer") and days.isdigit():
+            edit_message(chat_id, message_id, f"⏳ ساخت فایل Master DNS «{label}» ({days} روز)…")
+            mdns_make(chat_id, label, int(days))
         return
     if data.startswith("afhvpnd:"):
         answer_callback(callback_id)
